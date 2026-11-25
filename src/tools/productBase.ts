@@ -68,6 +68,10 @@ const fieldsSchema = {
     .string()
     .optional()
     .describe("Markdown the agent reads before designing: how the print file is made, photo box, font, thread color. Saved as agentDoc and AGENT.md."),
+  agent_docs: z
+    .array(z.object({ name: z.string().describe("file name, e.g. cach-in.md"), body: z.string().describe("Markdown") }))
+    .optional()
+    .describe("Extra Markdown files beside AGENT.md (die-cut notes, back side, supplier quirks…). Replaces the whole list; saved in agent-docs/<name>.md. Max 20."),
 };
 
 type Fields = { [K in keyof typeof fieldsSchema]?: unknown };
@@ -97,6 +101,7 @@ function toBody(a: Fields) {
     madeIn: a.made_in,
     care: a.care,
     agentDoc: a.agent_doc,
+    agentDocs: a.agent_docs,
   });
 }
 
@@ -119,7 +124,7 @@ export function registerProductBaseTools(server: McpServer, api: WebtoolsClient)
 
   server.tool(
     "od_get_product_base_guide",
-    "PRODUCT BASE: read this before creating or editing an artwork. Returns the guide for this phôi (how the print file is made, photo position, font, color) plus options and print layouts. " +
+    "PRODUCT BASE: read this before creating or editing an artwork. Returns the guide for this phôi (how the print file is made, photo position, font, color), extra docs [{name, body}], plus options and print layouts. " +
       "Does not dump the variant price list. Empty guide means the base has no agent notes yet.",
     { slug: z.string() },
     async ({ slug }) => {
@@ -142,6 +147,10 @@ export function registerProductBaseTools(server: McpServer, api: WebtoolsClient)
         catalogSku: base.catalogSku || product.catalogSku,
         sourceUrl: base.sourceUrl || product.sourceUrl,
         guide: typeof product.agentDoc === "string" ? product.agentDoc : "",
+        docs: (Array.isArray(product.agentDocs) ? product.agentDocs : [])
+          .map((d) => d as { name?: unknown; body?: unknown })
+          .filter((d) => typeof d.body === "string" && d.body.trim())
+          .map((d) => ({ name: String(d.name || ""), body: String(d.body) })),
         options: product.options || [],
         printLayouts: layouts.map((layout) => {
           const row = layout as Record<string, unknown>;
