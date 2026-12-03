@@ -260,6 +260,10 @@ export function registerPrintTools(server: McpServer, api: WebtoolsClient): void
             price: z.number().optional(),
             print_area: z.string().optional(),
             values: z.record(z.string()).describe("Customer answers {layerId: value}; photos as /uploads/... URLs"),
+            photo_originals: z
+              .record(z.string())
+              .optional()
+              .describe("Customer's original photos before cutout/crop {layerId: /uploads/... URL}; shown as 'Ảnh gốc' in the order"),
           }),
         )
         .min(1),
@@ -288,11 +292,54 @@ export function registerPrintTools(server: McpServer, api: WebtoolsClient): void
               price: it.price,
               printArea: it.print_area,
               values: it.values,
+              photoOriginals: it.photo_originals,
             }),
           ),
         }),
       );
       return jsonText(orderPrintSummary(api, o));
+    },
+  );
+
+  server.tool(
+    "od_patch_order_item",
+    "ORDERS: fix one order line — new customer answers (values, e.g. a replacement photo), the customer's original photos " +
+      "(photo_originals, shown as 'Ảnh gốc'), qty or size. values / photo_originals merge into what the line has. " +
+      "Re-renders preview + print file (print check resets) unless rerender=false; default: false when only photo_originals " +
+      "is given (print file unchanged), true otherwise. Never sends the order to a supplier.",
+    {
+      order_id: z.string(),
+      item_id: z.string().describe("Order line id, e.g. it-061fa05c (od_get_order → items[].id)"),
+      values: z.record(z.string()).optional().describe("Customer answers to change {layerId: value}; photos as /uploads/... URLs"),
+      photo_originals: z
+        .record(z.string())
+        .optional()
+        .describe("Original customer photos before cutout/crop {layerId: /uploads/... URL}"),
+      qty: z.number().int().min(1).max(999).optional(),
+      size: z.string().optional().describe("Variant size, e.g. 30X40"),
+      rerender: z.boolean().optional(),
+    },
+    async (a) => {
+      if (!a.values && !a.photo_originals && a.qty === undefined && a.size === undefined) {
+        return errorText("Nothing to change: give values, photo_originals, qty or size");
+      }
+      const onlyOriginals = !!a.photo_originals && !a.values && a.qty === undefined && a.size === undefined;
+      const rerender = a.rerender ?? !onlyOriginals;
+      const o = await api.patch<Order>(
+        `/product/orders/${a.order_id}/items/${a.item_id}`,
+        stripUndefined({ values: a.values, photoOriginals: a.photo_originals, qty: a.qty, size: a.size, rerender }),
+      );
+      const summary = orderPrintSummary(api, o);
+      const line = (o.items || []).find((it) => it.id === a.item_id);
+      return jsonText({
+        rerendered: rerender,
+        item: {
+          ...summary.items.find((it) => it.id === a.item_id),
+          values: line?.values,
+          photoOriginals: line?.photoOriginals,
+        },
+        order: { id: summary.id, number: summary.number, status: summary.status },
+      });
     },
   );
 
