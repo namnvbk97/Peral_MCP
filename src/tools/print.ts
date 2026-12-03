@@ -305,10 +305,15 @@ export function registerPrintTools(server: McpServer, api: WebtoolsClient): void
 
   server.tool(
     "od_render_order_print",
-    "ORDERS: (re)generate preview + print files for every personalized item of an order (or one item_id).",
-    { order_id: z.string(), item_id: z.string().optional() },
-    async ({ order_id, item_id }) =>
-      jsonText(orderPrintSummary(api, await api.post<Order>(`/product/orders/${order_id}/render`, undefined, { item_id }))),
+    "ORDERS: (re)generate preview + print files for every personalized item of an order (or one item_id). Each line renders the artwork version the order was placed with; latest=true first moves the line(s) to the artwork's newest version (new form fields of that version start empty) — use it after fixing the artwork.",
+    { order_id: z.string(), item_id: z.string().optional(), latest: z.boolean().optional() },
+    async ({ order_id, item_id, latest }) =>
+      jsonText(
+        orderPrintSummary(
+          api,
+          await api.post<Order>(`/product/orders/${order_id}/render`, undefined, { item_id, ...(latest ? { latest: true } : {}) }),
+        ),
+      ),
   );
 
   server.tool(
