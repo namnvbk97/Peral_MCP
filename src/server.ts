@@ -141,7 +141,7 @@ export function createMcpServer(api: WebtoolsClient): McpServer {
 
   server.tool(
     "od_patch_order",
-    "Update order fields (note / variant / shipping address). Status moves go through od_order_action; a status here is read as its action (on_hold → hold, cancelled → cancel, delivered → complete). shipping_address replaces the whole address (snake_case: address1, address2, city, province, province_code, zip, country, country_code, name, phone) — read the order first and send every field; for VN use the SPX 2-level names (city = Phường/Xã, province = Tỉnh/Thành), e.g. from POST /product/orders/normalize-address.",
+    "Update order fields (note / variant / shipping address / leg-2 tracking). Status moves go through od_order_action; a status here is read as its action (on_hold → hold, cancelled → cancel, delivered → complete). shipping_address replaces the whole address (snake_case: address1, address2, city, province, province_code, zip, country, country_code, name, phone) — read the order first and send every field; for VN use the SPX 2-level names (city = Phường/Xã, province = Tỉnh/Thành), e.g. from POST /product/orders/normalize-address.",
     {
       order_id: z.string(),
       status: z.string().optional(),
@@ -154,8 +154,19 @@ export function createMcpServer(api: WebtoolsClient): McpServer {
       reset_fulfillment: z.boolean().optional().describe(
         "Undo 'sent to fulfiller' (wrong link): drop the supplier link, ref, sent/shipped ticks and tracking",
       ),
+      tracking: z
+        .object({
+          number: z.string().min(1),
+          company: z.string().optional().describe("e.g. 'SPX Express', 'Viettel Post'"),
+          carrier: z.string().optional().describe("e.g. 'spx', 'viettelpost'"),
+          url: z.string().optional(),
+        })
+        .optional()
+        .describe(
+          "LEG 2 (shop → customer) bill made outside Peral, e.g. in the SPX portal: {number:'SPXVN…', company:'SPX Express', carrier:'spx', url:'https://spx.vn/track?SPXVN…'}. Merged into the order's tracking; the status refresh then follows it.",
+        ),
     },
-    async ({ order_id, status, note, variant, shipping_address, cod_enabled, cod, number, reset_fulfillment }) => {
+    async ({ order_id, status, note, variant, shipping_address, cod_enabled, cod, number, reset_fulfillment, tracking }) => {
       const ops: Record<string, unknown> = {};
       if (cod_enabled !== undefined) ops.codEnabled = cod_enabled;
       if (cod !== undefined) ops.cod = cod;
@@ -168,6 +179,7 @@ export function createMcpServer(api: WebtoolsClient): McpServer {
           ...(reset_fulfillment ? { resetFulfillment: true } : {}),
           ...(shipping_address ? { shippingAddress: shipping_address } : {}),
           ...(Object.keys(ops).length ? { ops } : {}),
+          ...(tracking ? { tracking } : {}),
         }),
       );
     },
