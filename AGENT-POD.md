@@ -49,6 +49,7 @@ Tài khoản vận hành Peral (`ADMIN_EMAILS` / `is_admin`) — mặc định `
 4. Thêm layer khách điền: ảnh, chữ, nền.
 5. `od_create_campaign` gắn artwork đó, bật size bán.
 6. File in xuất từ đơn (`od_list_orders` rồi render), không xuất từ trang artwork.
+7. Đơn có file in des làm tay: `od_upload_order_print_file` (`order_id` hoặc số đơn, `item_id`, `file_path` local, `area` tuỳ chọn, `new_file` để thêm file) thay file in của 1 dòng — không render lại, không gửi xưởng. Upload nhầm thì `od_delete_order_print_file` (`area`).
 
 ## Product Base và file in
 

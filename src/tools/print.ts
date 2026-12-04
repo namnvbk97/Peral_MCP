@@ -3,7 +3,7 @@
  * slot groups (N customer entries → fixed print slots) and personalized orders.
  * Everything goes through the CreTip API (never writes backend data directly).
  */
-import { readdir } from "node:fs/promises";
+import { readdir, stat } from "node:fs/promises";
 import { extname, join } from "node:path";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
@@ -22,8 +22,13 @@ type OrderItem = Dict & {
   printPx?: unknown;
   printSpec?: unknown;
   warnings?: string[];
+  printFiles?: Array<{ area?: string; side?: string; name?: string; url?: string; fileName?: string; manual?: boolean }>;
 };
 type Order = Dict & { id: string; number?: string; items?: OrderItem[] };
+
+const PRINT_UPLOAD_EXT = new Set([".png", ".jpg", ".jpeg", ".tif", ".tiff", ".pdf", ".svg"]);
+/** Backend's `_NEW_AREA` (routers/orders.py): add one more print file instead of replacing one. */
+const NEW_PRINT_AREA = "__new__";
 
 const IMAGE_EXT = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"]);
 const FONT_EXT = new Set([".ttf", ".otf", ".woff", ".woff2"]);
@@ -67,9 +72,51 @@ function orderPrintSummary(api: WebtoolsClient, o: Order) {
       previewUrl: absUrl(api, it.previewUrl),
       printPx: it.printPx,
       printSpec: it.printSpec,
+      printFiles: (it.printFiles || []).map((f) => ({
+        area: f.area,
+        side: f.side,
+        fileName: f.fileName,
+        url: absUrl(api, f.url),
+        manual: !!f.manual,
+      })),
       warnings: it.warnings,
       fields: it.fields,
     })),
+  };
+}
+
+/** Order by id, or by order number (#GBY000066 / GBY000066) via the backend's "~NUMBER" lookup. */
+async function getOrderByIdOrNumber(api: WebtoolsClient, ref: string): Promise<Order> {
+  const raw = ref.trim();
+  try {
+    return await api.get<Order>(`/product/orders/${encodeURIComponent(raw)}`);
+  } catch (e) {
+    if (raw.includes("~")) throw e;
+    const num = raw.replace(/^#/, "");
+    try {
+      return await api.get<Order>(`/product/orders/${encodeURIComponent(`~${num}`)}`);
+    } catch {
+      throw e;
+    }
+  }
+}
+
+function printLineResult(api: WebtoolsClient, o: Order, itemId: string, extra: Dict = {}) {
+  const summary = orderPrintSummary(api, o);
+  const line = summary.items.find((it) => it.id === itemId);
+  return {
+    ...extra,
+    item: line && {
+      id: line.id,
+      title: line.title,
+      size: line.size,
+      printStatus: line.printStatus,
+      printError: line.printError,
+      printFileUrl: line.printFileUrl,
+      printPx: line.printPx,
+      printFiles: line.printFiles,
+    },
+    order: { id: summary.id, number: summary.number, status: summary.status },
   };
 }
 
@@ -340,6 +387,61 @@ export function registerPrintTools(server: McpServer, api: WebtoolsClient): void
         },
         order: { id: summary.id, number: summary.number, status: summary.status },
       });
+    },
+  );
+
+  server.tool(
+    "od_upload_order_print_file",
+    "ORDERS: replace the print file of ONE order line with a file made by hand (designer/des file) — same as the web's " +
+      "'Upload file in' button. Uploads a local PNG/JPG/TIF/PDF/SVG; the file is marked manual, the line's printStatus " +
+      "becomes ready and the order history logs 'Upload file in tự làm' (print check resets). Does NOT re-render the " +
+      "artwork and does NOT send anything to a supplier. area: which print file to replace (e.g. front / back / file-2; " +
+      "default = the line's first file); new_file=true adds one more file (2nd side / extra part) instead of replacing.",
+    {
+      order_id: z.string().describe("Order id, or order number such as #GBY000066 / GBY000066"),
+      item_id: z.string().describe("Order line id, e.g. it-061fa05c (od_get_order → items[].id)"),
+      file_path: z.string().describe("Absolute path of the print file on the machine running this MCP"),
+      area: z.string().optional().describe("printFiles[].area to replace; omit = first print file"),
+      new_file: z.boolean().optional().describe("true = add as an extra print file instead of replacing (area is ignored)"),
+    },
+    async (a) => {
+      const ext = extname(a.file_path).toLowerCase();
+      if (!PRINT_UPLOAD_EXT.has(ext)) return errorText(`Print file must be PNG, JPG, TIF, PDF or SVG (got '${ext || "no extension"}')`);
+      try {
+        await stat(a.file_path);
+      } catch {
+        return errorText(`File not found: ${a.file_path}`);
+      }
+      const o = await getOrderByIdOrNumber(api, a.order_id);
+      if (!(o.items || []).some((it) => it.id === a.item_id)) {
+        return errorText(`Order ${o.number || o.id} has no line ${a.item_id} (lines: ${(o.items || []).map((it) => it.id).join(", ")})`);
+      }
+      const saved = await api.uploadFile<Order>(
+        `/product/orders/${encodeURIComponent(o.id)}/items/${encodeURIComponent(a.item_id)}/print-file`,
+        a.file_path,
+        { area: a.new_file ? NEW_PRINT_AREA : a.area },
+      );
+      return jsonText(printLineResult(api, saved, a.item_id, { uploaded: a.file_path, mode: a.new_file ? "added" : "replaced" }));
+    },
+  );
+
+  server.tool(
+    "od_delete_order_print_file",
+    "ORDERS: remove one print file (by area) from one order line — e.g. a wrong manual upload or an extra file. " +
+      "Refused by the server once the order was ordered at the fulfiller. If it was the line's last file, printStatus " +
+      "goes back to pending (re-render with od_render_order_print) or not_personalized. Never sends to a supplier.",
+    {
+      order_id: z.string().describe("Order id, or order number such as #GBY000066 / GBY000066"),
+      item_id: z.string().describe("Order line id (od_get_order → items[].id)"),
+      area: z.string().describe("printFiles[].area to remove, e.g. front / back / file-2"),
+    },
+    async (a) => {
+      const o = await getOrderByIdOrNumber(api, a.order_id);
+      const saved = await api.delete<Order>(
+        `/product/orders/${encodeURIComponent(o.id)}/items/${encodeURIComponent(a.item_id)}/print-file`,
+        { area: a.area },
+      );
+      return jsonText(printLineResult(api, saved, a.item_id, { deletedArea: a.area }));
     },
   );
 
