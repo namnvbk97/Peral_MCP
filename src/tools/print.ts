@@ -65,6 +65,7 @@ function orderPrintSummary(api: WebtoolsClient, o: Order) {
       title: it.title,
       size: it.size,
       sku: it.sku,
+      supplierSku: it.supplierSku ?? null,
       qty: it.qty,
       printStatus: it.printStatus,
       printError: it.printError,
@@ -351,11 +352,13 @@ export function registerPrintTools(server: McpServer, api: WebtoolsClient): void
   server.tool(
     "od_patch_order_item",
     "ORDERS: fix one order line — new customer answers (values, e.g. a replacement photo), the customer's original photos " +
-      "(photo_originals, shown as 'Ảnh gốc'), qty or size. values / photo_originals merge into what the line has. " +
-      "Re-renders preview + print file (print check resets) unless rerender=false; default: false when only photo_originals " +
-      "is given (print file unchanged), true otherwise. Never sends the order to a supplier.",
+      "(photo_originals, shown as 'Ảnh gốc'), qty, size, or supplier_sku (the fulfiller catalog code sent to Printway / " +
+      "Onospod…, e.g. after the Product Base moved to a new supplier product). values / photo_originals merge into what " +
+      "the line has. Re-renders preview + print file (print check resets) unless rerender=false; default: false when only " +
+      "photo_originals and/or supplier_sku are given (print file unchanged — a des-made manual file stays), true otherwise. " +
+      "Never sends the order to a supplier.",
     {
-      order_id: z.string(),
+      order_id: z.string().describe("Order id, or order number such as #GBY000097 / GBY000097"),
       item_id: z.string().describe("Order line id, e.g. it-061fa05c (od_get_order → items[].id)"),
       values: z.record(z.string()).optional().describe("Customer answers to change {layerId: value}; photos as /uploads/... URLs"),
       photo_originals: z
@@ -364,24 +367,37 @@ export function registerPrintTools(server: McpServer, api: WebtoolsClient): void
         .describe("Original customer photos before cutout/crop {layerId: /uploads/... URL}"),
       qty: z.number().int().min(1).max(999).optional(),
       size: z.string().optional().describe("Variant size, e.g. 30X40"),
+      supplier_sku: z
+        .string()
+        .optional()
+        .describe("Fulfiller SKU for this line, e.g. PW-PC-GLASS-IPHONE 16; empty string = back to the Product Base SKU"),
       rerender: z.boolean().optional(),
     },
     async (a) => {
-      if (!a.values && !a.photo_originals && a.qty === undefined && a.size === undefined) {
-        return errorText("Nothing to change: give values, photo_originals, qty or size");
+      if (!a.values && !a.photo_originals && a.qty === undefined && a.size === undefined && a.supplier_sku === undefined) {
+        return errorText("Nothing to change: give values, photo_originals, qty, size or supplier_sku");
       }
-      const onlyOriginals = !!a.photo_originals && !a.values && a.qty === undefined && a.size === undefined;
-      const rerender = a.rerender ?? !onlyOriginals;
+      const noRenderNeeded = !a.values && a.qty === undefined && a.size === undefined;
+      const rerender = a.rerender ?? !noRenderNeeded;
+      const ord = await getOrderByIdOrNumber(api, a.order_id);
       const o = await api.patch<Order>(
-        `/product/orders/${a.order_id}/items/${a.item_id}`,
-        stripUndefined({ values: a.values, photoOriginals: a.photo_originals, qty: a.qty, size: a.size, rerender }),
+        `/product/orders/${encodeURIComponent(ord.id)}/items/${encodeURIComponent(a.item_id)}`,
+        stripUndefined({
+          values: a.values,
+          photoOriginals: a.photo_originals,
+          qty: a.qty,
+          size: a.size,
+          supplierSku: a.supplier_sku,
+          rerender,
+        }),
       );
       const summary = orderPrintSummary(api, o);
       const line = (o.items || []).find((it) => it.id === a.item_id);
       return jsonText({
-        rerendered: rerender,
+        rerendered: rerender && !(a.supplier_sku !== undefined && noRenderNeeded && !a.photo_originals),
         item: {
           ...summary.items.find((it) => it.id === a.item_id),
+          supplierSku: line?.supplierSku ?? null,
           values: line?.values,
           photoOriginals: line?.photoOriginals,
         },
@@ -400,7 +416,12 @@ export function registerPrintTools(server: McpServer, api: WebtoolsClient): void
     {
       order_id: z.string().describe("Order id, or order number such as #GBY000066 / GBY000066"),
       item_id: z.string().describe("Order line id, e.g. it-061fa05c (od_get_order → items[].id)"),
-      file_path: z.string().describe("Absolute path of the print file on the machine running this MCP"),
+      file_path: z
+        .string()
+        .describe(
+          "Absolute path of the print file on the machine running this MCP (the Peral VPS for the hosted MCP: copy it there " +
+            "first, e.g. scp file root@<vps>:/tmp/), not a path on your own PC",
+        ),
       area: z.string().optional().describe("printFiles[].area to replace; omit = first print file"),
       new_file: z.boolean().optional().describe("true = add as an extra print file instead of replacing (area is ignored)"),
     },
@@ -447,9 +468,9 @@ export function registerPrintTools(server: McpServer, api: WebtoolsClient): void
 
   server.tool(
     "od_get_order",
-    "ORDERS: one order with items, customer answers, print status and print file urls.",
-    { order_id: z.string() },
-    async ({ order_id }) => jsonText(orderPrintSummary(api, await api.get<Order>(`/product/orders/${order_id}`))),
+    "ORDERS: one order with items, customer answers, print status, print file urls and the fulfiller SKU (supplierSku).",
+    { order_id: z.string().describe("Order id, or order number such as #GBY000097 / GBY000097") },
+    async ({ order_id }) => jsonText(orderPrintSummary(api, await getOrderByIdOrNumber(api, order_id))),
   );
 
   server.tool(
