@@ -764,6 +764,13 @@ export function registerArtworkTools(server: McpServer, api: WebtoolsClient): vo
   );
 
   server.tool(
+    "od_rename_font",
+    "FONTS: rename an uploaded font (display name only; its CSS family — what artwork layers use — stays the same).",
+    { font_id: z.string(), name: z.string() },
+    async ({ font_id, name }) => jsonText(await api.patch(`/studio/fonts/${font_id}`, { name })),
+  );
+
+  server.tool(
     "od_delete_font_category",
     "FONTS: delete a custom font category (built-in ones can't be deleted); its fonts move to Sans.",
     { category_id: z.string() },
